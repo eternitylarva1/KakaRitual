@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>KakaRitual</AssemblyName>
+    <RootNamespace>KakaRitual</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CA2255</NoWarn>
+
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(STS2_GAME_DIR)' != ''">$(STS2_GAME_DIR)</Sts2GameDir>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2</Sts2GameDir>
+    <GameLibDir>$(Sts2GameDir)\data_sts2_windows_x86_64</GameLibDir>
+
+    <!-- 语音前置的编译期引用：先编 VoiceCore，再编这个。 -->
+    <VoiceCoreDll Condition="'$(VoiceCoreDll)' == ''">..\..\VoiceCore\src\bin\Release\VoiceCore.dll</VoiceCoreDll>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="sts2">
+      <HintPath>$(GameLibDir)\sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(GameLibDir)\GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VoiceCore">
+      <HintPath>$(VoiceCoreDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckDeps" BeforeTargets="BeforeBuild">
+    <Error Text="找不到 sts2.dll：$(GameLibDir)。请用 -p:Sts2GameDir=&lt;游戏目录&gt; 指定。" Condition="!Exists('$(GameLibDir)\sts2.dll')" />
+    <Error Text="找不到 VoiceCore.dll：$(VoiceCoreDll)。先编译 ..\VoiceCore（build.ps1 会自动按顺序编）。" Condition="!Exists('$(VoiceCoreDll)')" />
+  </Target>
+
+</Project>
