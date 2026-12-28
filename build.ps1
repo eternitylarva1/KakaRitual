@@ -42,6 +42,8 @@ New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item (Join-Path $Src "bin\Release\$Id.dll") $Stage -Force
 Copy-Item (Join-Path $Src 'Manifest.json') (Join-Path $Stage "$Id.json") -Force
 if (Test-Path (Join-Path $Root 'docs\README.md')) { Copy-Item (Join-Path $Root 'docs\README.md') $Stage -Force }
+if (Test-Path (Join-Path $Root 'shaders')) { Copy-Item (Join-Path $Root 'shaders') (Join-Path $Stage 'shaders') -Recurse -Force }
+if (Test-Path (Join-Path $Root 'assets\mod_image.png')) { Copy-Item (Join-Path $Root 'assets\mod_image.png') (Join-Path $Stage 'mod_image.png') -Force }
 
 if ($NoInstall) { Write-Host '== -NoInstall：不安装 ==' -ForegroundColor Yellow; return }
 

@@ -33,6 +33,9 @@
       <HintPath>$(VoiceCoreDll)</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- BaseLib 只用来往它的模组配置面板里注册选项；运行期由 BaseLib mod 自己提供 dll，
+         所以这里不把 BaseLib.dll 复制进构建产物（ExcludeAssets=runtime）。 -->
+    <PackageReference Include="Alchyr.Sts2.BaseLib" Version="3.4.9" PrivateAssets="all" ExcludeAssets="runtime" />
   </ItemGroup>
 
   <Target Name="CheckDeps" BeforeTargets="BeforeBuild">

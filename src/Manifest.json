@@ -3,7 +3,7 @@
     "name":  "咔咔仪式",
     "author":  "eternitylarva1",
     "description":  "对着麦克风大声喊「咔咔」（卡卡、咖咖、kaka 都算，声调随意）就能获得仪式：喊得越响，仪式层数越多（默认 1~6 层，连喊多声还有加成）。仪式每回合结束给你等量力量。战斗中生效，离线识别，依赖语音前置 VoiceCore。",
-    "version":  "0.1.0",
+    "version":  "0.5.1",
     "has_dll":  true,
     "has_pck":  false,
     "affects_gameplay":  true,

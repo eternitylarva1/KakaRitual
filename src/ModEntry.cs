@@ -23,6 +23,16 @@ public static class ModEntry
 
         KakaConfig.Load();
 
+        // 延迟到首帧再注册 BaseLib 配置页：确保 BaseLib（若有）已经加载完，不依赖 mod 加载顺序。
+        try
+        {
+            Godot.Callable.From(KakaConfigBootstrap.TryRegister).CallDeferred();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"配置面板注册延迟调用失败（不影响功能）：{ex.Message}");
+        }
+
         try
         {
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -38,6 +48,7 @@ public static class ModEntry
         try
         {
             KakaService.Attach();
+            KakaFeedback.Install();
         }
         catch (Exception ex)
         {
