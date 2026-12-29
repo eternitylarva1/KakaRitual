@@ -84,6 +84,18 @@ public sealed class KakaModConfig : SimpleModConfig
     }
 
     [ConfigSection("麦克风与延迟")]
+    public static bool 使用WASAPI采集
+    {
+        get => VoiceApi.CaptureBackend == "wasapi";
+        set
+        {
+            var want = value ? "wasapi" : "godot";
+            if (VoiceApi.CaptureBackend == want) return;
+            VoiceApi.CaptureBackend = want;
+            Log.Info(value ? "采集后端改为 WASAPI（重启游戏生效，打不开会自动回落 Godot）" : "采集后端改为 Godot（重启游戏生效）");
+        }
+    }
+
     public static bool 回放麦克风听自己
     {
         get => VoiceApi.MonitorMic;

@@ -22,16 +22,20 @@ internal sealed partial class KakaMicProbe : CanvasLayer
     private Label? _state;
     private Label? _latency;
     private Label? _partial;
+    private Label? _prediction;
+    private Label? _gate;
     private Label? _history;
     private ProgressBar? _bar;
     private Label? _percent;
     private CheckBox? _check;
     private CheckBox? _rateAuto;
     private Button? _monitorButton;
+    private Button? _backendButton;
+    private double _gateAt;
     private bool _built;
 
-    /// <summary>一条识别记录：原话、这一句有几个 ka 音节、够不够触发。</summary>
-    private readonly record struct Entry(string Raw, int Syllables, bool TriggerHit);
+    /// <summary>一条识别记录：原话、这一句有几个 ka 音节、够不够触发、预计层数。</summary>
+    private readonly record struct Entry(string Raw, int Syllables, bool TriggerHit, string Predicted);
 
     public KakaMicProbe()
     {
@@ -74,6 +78,7 @@ internal sealed partial class KakaMicProbe : CanvasLayer
     {
         if (_rateAuto != null) _rateAuto.ButtonPressed = VoiceApi.MicRateAuto;
         if (_monitorButton != null) _monitorButton.Text = VoiceApi.MonitorMic ? "回放：开" : "回放：关";
+        if (_backendButton != null) _backendButton.Text = $"后端：{VoiceApi.CaptureBackendName}";
         if (_check != null) _check.ButtonPressed = KakaConfig.ProbeCheckTrigger;
         RenderHistory();
     }
@@ -147,6 +152,11 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         box.AddChild(_state);
         _latency = MakeLabel("上次成句：—", 13, new Color(0.66f, 0.66f, 0.76f));
         box.AddChild(_latency);
+        _prediction = MakeLabel("预计仪式：—", 16, new Color(0.85f, 0.9f, 1f));
+        _prediction.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        box.AddChild(_prediction);
+        _gate = MakeLabel("战斗门槛：—", 12, new Color(0.7f, 0.72f, 0.82f));
+        box.AddChild(_gate);
 
         // 采样率：两套算法可切（旧版照引擎混音率算，新版实测校正）
         var rateRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -175,6 +185,16 @@ internal sealed partial class KakaMicProbe : CanvasLayer
                 _monitorButton.Text = VoiceApi.MonitorMic ? "回放：开" : "回放：关";
         };
         rateRow.AddChild(_monitorButton);
+
+        _backendButton = new Button { Text = $"后端：{VoiceApi.CaptureBackendName}" };
+        _backendButton.TooltipText = "切换采集后端（godot / wasapi），重启游戏后生效";
+        _backendButton.Pressed += () =>
+        {
+            var next = VoiceApi.CaptureBackend == "wasapi" ? "godot" : "wasapi";
+            VoiceApi.CaptureBackend = next;
+            if (_backendButton != null) _backendButton.Text = $"后端：{next}（重启生效）";
+        };
+        rateRow.AddChild(_backendButton);
 
         box.AddChild(Divider());
 
@@ -228,17 +248,21 @@ internal sealed partial class KakaMicProbe : CanvasLayer
     {
         if (!_built) return;
 
+        // 与实战共用同一套判断：ka 音节、半截策略、音量归一化、触发门槛与预计层数。
+        var ok = KakaService.EvaluateVoice(utterance, out var eval);
+        var predicted = ok ? $"预计仪式 +{eval.Amount}（{eval.Unit * 100f:0}% 音量，ka×{eval.Syllables}）" : $"不触发：{eval.Reason}";
+
         if (!utterance.IsFinal)
         {
             if (_partial != null) _partial.Text = string.IsNullOrEmpty(utterance.Text) ? "（没在说）" : utterance.Text;
+            if (_prediction != null) _prediction.Text = "正在听：" + predicted;
             return;
         }
 
-        var syllables = Phrases.CountSyllable(utterance.Text, "ka");
-        var hit = syllables >= KakaConfig.MinSyllables;
-        _recent.Insert(0, new Entry(utterance.Text, syllables, hit));
+        _recent.Insert(0, new Entry(utterance.Text, eval.Syllables, ok, predicted));
         while (_recent.Count > MaxLines) _recent.RemoveAt(_recent.Count - 1);
         RenderHistory();
+        if (_prediction != null) _prediction.Text = "上次：" + predicted;
         if (_partial != null) _partial.Text = "（没在说）";
     }
 
@@ -257,7 +281,7 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         foreach (var entry in _recent)
         {
             var head = check ? (entry.TriggerHit ? "✓ " : "✗ ") : "";
-            lines.Add($"{head}{entry.Raw}　（ka×{entry.Syllables}）");
+            lines.Add($"{head}{entry.Raw}　（ka×{entry.Syllables}）　{entry.Predicted}");
         }
 
         _history.Text = string.Join("\n", lines);
@@ -301,6 +325,18 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         }
         if (_rateAuto != null && _rateAuto.ButtonPressed != VoiceApi.MicRateAuto)
             _rateAuto.ButtonPressed = VoiceApi.MicRateAuto;
+
+        var now = Time.GetTicksMsec();
+        if (now - _gateAt >= 500)
+        {
+            _gateAt = now;
+            if (_gate != null) _gate.Text = "战斗门槛：" + KakaService.CombatGateText();
+            if (_backendButton != null)
+            {
+                var want = $"后端：{VoiceApi.CaptureBackendName}";
+                if (_backendButton.Text != want && !_backendButton.Text.Contains("重启生效")) _backendButton.Text = want;
+            }
+        }
     }
 
     private static Control Divider()
