@@ -29,6 +29,10 @@
       <HintPath>$(GameLibDir)\GodotSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(GameLibDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="VoiceCore">
       <HintPath>$(VoiceCoreDll)</HintPath>
       <Private>false</Private>
