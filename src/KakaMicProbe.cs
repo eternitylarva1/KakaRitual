@@ -240,6 +240,8 @@ internal sealed partial class KakaMicProbe : CanvasLayer
             Mathf.Max(20f, (viewport.X - size.X) * 0.5f),
             Mathf.Max(60f, (viewport.Y - size.Y) * 0.34f));
 
+        // 测试窗独立检测：只订阅自己的结果，不向 KakaService 注入实战触发；
+        // 不改变 VoiceCore 的公共监听开关，由 VoiceApi.ProbeActive 单独驱动采集。
         VoiceApi.Utterance += OnUtterance;
         if (Engine.GetMainLoop() is SceneTree tree) tree.ProcessFrame += OnProcessFrame;
     }
@@ -248,8 +250,9 @@ internal sealed partial class KakaMicProbe : CanvasLayer
     {
         if (!_built) return;
 
-        // 与实战共用同一套判断：ka 音节、半截策略、音量归一化、触发门槛与预计层数。
-        var ok = KakaService.EvaluateVoice(utterance, out var eval);
+        // 测试窗独立检测：只复用纯语音判定（ka 音节、音量归一化、门槛、层数），
+        // 不检查战斗门槛、不调用 KakaService 的实战施加路径；测试窗不会给角色加仪式。
+        var ok = KakaService.EvaluateVoiceOnly(utterance, out var eval);
         var predicted = ok ? $"预计仪式 +{eval.Amount}（{eval.Unit * 100f:0}% 音量，ka×{eval.Syllables}）" : $"不触发：{eval.Reason}";
 
         if (!utterance.IsFinal)

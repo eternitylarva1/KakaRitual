@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -364,6 +364,21 @@ internal static class KakaService
 
         eval = new VoiceEval(true, amount, unit, count, "", isPartial);
         return true;
+    }
+
+    /// <summary>测试窗专用：与实战相同的纯语音判定，但不碰实战冷却/触发状态，也不施加效果。</summary>
+    public static bool EvaluateVoiceOnly(VoiceUtterance utterance, out VoiceEval eval)
+    {
+        var saved = _lastAppliedMs;
+        _lastAppliedMs = -100000; // 测试窗不计入实战冷却，也不被实战冷却挡住
+        try
+        {
+            return EvaluateVoice(utterance, out eval);
+        }
+        finally
+        {
+            _lastAppliedMs = saved;
+        }
     }
 
     /// <summary>战斗门槛：必须在战斗中、玩家第一回合可出牌阶段、本场尚未成功触发。</summary>
