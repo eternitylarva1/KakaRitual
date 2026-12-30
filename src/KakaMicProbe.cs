@@ -28,9 +28,7 @@ internal sealed partial class KakaMicProbe : CanvasLayer
     private ProgressBar? _bar;
     private Label? _percent;
     private CheckBox? _check;
-    private CheckBox? _rateAuto;
-    private Button? _monitorButton;
-    private Button? _backendButton;
+    private static bool _previousProbe;
     private double _gateAt;
     private bool _built;
 
@@ -49,13 +47,19 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         var probe = Ensure();
         if (probe == null) return;
         probe._panel!.Visible = true;
+        if (!probe._active)
+        {
+            _previousProbe = VoiceApi.ProbeActive;
+            probe._active = true;
+            KakaService.SetProbe(true);
+        }
         VoiceApi.ProbeActive = true;
         probe.RefreshStatic();
     }
 
     public static void Close()
     {
-        VoiceApi.ProbeActive = false;
+        _instance?.ReleaseProbe();
         if (_instance != null && GodotObject.IsInstanceValid(_instance)) _instance.QueueFree();
         _instance = null;
     }
@@ -76,9 +80,6 @@ internal sealed partial class KakaMicProbe : CanvasLayer
 
     private void RefreshStatic()
     {
-        if (_rateAuto != null) _rateAuto.ButtonPressed = VoiceApi.MicRateAuto;
-        if (_monitorButton != null) _monitorButton.Text = VoiceApi.MonitorMic ? "回放：开" : "回放：关";
-        if (_backendButton != null) _backendButton.Text = $"后端：{VoiceApi.CaptureBackendName}";
         if (_check != null) _check.ButtonPressed = KakaConfig.ProbeCheckTrigger;
         RenderHistory();
     }
@@ -158,44 +159,6 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         _gate = MakeLabel("战斗门槛：—", 12, new Color(0.7f, 0.72f, 0.82f));
         box.AddChild(_gate);
 
-        // 采样率：两套算法可切（旧版照引擎混音率算，新版实测校正）
-        var rateRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        rateRow.AddThemeConstantOverride("separation", 10);
-        box.AddChild(rateRow);
-
-        _rateAuto = new CheckBox
-        {
-            Text = "自动校正采集率",
-            ButtonPressed = VoiceApi.MicRateAuto,
-            TooltipText = "开：每秒实量采集流给多少帧，比例不对就改（推荐）。\n" +
-                          "关：旧算法，直接照引擎混音率算——设备原生率与混音率不一致时，识别会一个字都出不来。",
-            MouseFilter = Control.MouseFilterEnum.Stop
-        };
-        _rateAuto.Toggled += on =>
-        {
-            VoiceApi.MicRateAuto = on;
-        };
-        rateRow.AddChild(_rateAuto);
-
-        _monitorButton = new Button { Text = VoiceApi.MonitorMic ? "回放：开" : "回放：关" };
-        _monitorButton.Pressed += () =>
-        {
-            VoiceApi.MonitorMic = !VoiceApi.MonitorMic;
-            if (_monitorButton != null)
-                _monitorButton.Text = VoiceApi.MonitorMic ? "回放：开" : "回放：关";
-        };
-        rateRow.AddChild(_monitorButton);
-
-        _backendButton = new Button { Text = $"后端：{VoiceApi.CaptureBackendName}" };
-        _backendButton.TooltipText = "切换采集后端（godot / wasapi），重启游戏后生效";
-        _backendButton.Pressed += () =>
-        {
-            var next = VoiceApi.CaptureBackend == "wasapi" ? "godot" : "wasapi";
-            VoiceApi.CaptureBackend = next;
-            if (_backendButton != null) _backendButton.Text = $"后端：{next}（重启生效）";
-        };
-        rateRow.AddChild(_backendButton);
-
         box.AddChild(Divider());
 
         // 正在听（最新的一笔）
@@ -229,7 +192,7 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         box.AddChild(_check);
 
         box.AddChild(Divider());
-        var tip = MakeLabel("喊「咔咔」看这里：条不动＝没拿到麦克风；条动不出字＝太小声或太远。", 11,
+        var tip = MakeLabel("测试期间只显示结果，不施加仪式。音量条有反应但没有文字时，请查看上方识别状态。", 11,
             new Color(0.55f, 0.55f, 0.65f));
         tip.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         box.AddChild(tip);
@@ -298,47 +261,14 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         var peak = Mathf.Clamp(VoiceApi.Peak, 0f, 1f);
         if (_bar != null) _bar.Value = peak;
         if (_percent != null) _percent.Text = $"{Mathf.RoundToInt(peak * 100f)}%";
-        if (_state != null)
-        {
-            _state.Text = peak switch
-            {
-                < 0.01f => "没声音：查输入设备 / 麦克风权限",
-                < 0.05f => "很小声，靠近点或把输入音量调大",
-                < 0.3f => "音量正常",
-                _ => "有点爆音了，调小一点"
-            };
-        }
-
-        if (_latency != null)
-        {
-            var ms = (int)Math.Round(VoiceApi.LastLagMs);
-            _latency.Text = ms switch
-            {
-                < 0 => "上次成句：—",
-                <= 800 => $"上次成句：{ms}ms（很快）",
-                <= 1600 => $"上次成句：{ms}ms（正常）",
-                _ => $"上次成句：{ms}ms（偏慢，日志里有「麦克风诊断」）"
-            };
-        }
-
-        if (_monitorButton != null)
-        {
-            var want = VoiceApi.MonitorMic ? "回放：开" : "回放：关";
-            if (_monitorButton.Text != want) _monitorButton.Text = want;
-        }
-        if (_rateAuto != null && _rateAuto.ButtonPressed != VoiceApi.MicRateAuto)
-            _rateAuto.ButtonPressed = VoiceApi.MicRateAuto;
-
+        if (_state != null) _state.Text = !VoiceApi.Ready ? VoiceApi.Status :
+            !VoiceApi.Listening ? "语音前置监听已关闭" : peak < 0.005f ? "正在听，请说「咔咔」" : "收到声音 · 等待识别";
+        if (_latency != null) _latency.Text = VoiceApi.LastLagMs < 0 ? "等待首次成句" : $"上次成句延迟 {VoiceApi.LastLagMs:0} ms";
         var now = Time.GetTicksMsec();
         if (now - _gateAt >= 500)
         {
             _gateAt = now;
-            if (_gate != null) _gate.Text = "战斗门槛：" + KakaService.CombatGateText();
-            if (_backendButton != null)
-            {
-                var want = $"后端：{VoiceApi.CaptureBackendName}";
-                if (_backendButton.Text != want && !_backendButton.Text.Contains("重启生效")) _backendButton.Text = want;
-            }
+            if (_gate != null) _gate.Text = $"仅测试 · 至少 {KakaConfig.MinSyllables} 声 · 当前输入 {VoiceApi.CaptureBackendName}";
         }
     }
 
@@ -372,10 +302,18 @@ internal sealed partial class KakaMicProbe : CanvasLayer
         return style;
     }
 
+    private bool _active;
+    private void ReleaseProbe()
+    {
+        if (!_active) return;
+        _active = false;
+        VoiceApi.Utterance -= OnUtterance;
+        VoiceApi.ProbeActive = _previousProbe;
+        KakaService.SetProbe(false);
+    }
     public override void _ExitTree()
     {
-        VoiceApi.Utterance -= OnUtterance;
-        VoiceApi.ProbeActive = false;
+        ReleaseProbe();
         if (Engine.GetMainLoop() is SceneTree tree) tree.ProcessFrame -= OnProcessFrame;
         if (_instance == this) _instance = null;
     }

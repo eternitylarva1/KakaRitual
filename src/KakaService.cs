@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using HarmonyLib;
+
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Context;
@@ -36,30 +36,67 @@ internal static class KakaService
     private static long _firstTurnStartMs = -1;      // 本场首回合开始（真实时钟）
     private static bool _firedThisCombat;
     private static bool _applying;
-    private static long _applyStartedMs;
 
+    private static bool _attached, _probe, _listening, _syncFailed;
+    internal static bool IsCombatListening => _listening && !_syncFailed;
     /// <summary>一次判定的结果（测试窗与实战共用）。</summary>
     public readonly record struct VoiceEval(bool Accepted, int Amount, float Unit, int Syllables, string Reason, bool IsPartial);
 
+
     public static void Attach()
     {
-        // 这些词进识别语法：小词表让 Vosk 又快又准，不会把「咔咔」听成别的。
+        if (_attached) return;
+        if (Godot.Engine.GetMainLoop() is not Godot.SceneTree tree)
+            throw new InvalidOperationException("语音订阅需要游戏场景树");
+        // Register once: altering shared grammar at every turn boundary can
+        // rebuild VoiceCore's recognizer while another mod is using it.
         VoiceApi.RegisterWords(Owner, Words());
-        VoiceApi.Utterance += OnUtterance;
+        tree.ProcessFrame += Sync;
+        _attached = true;
+        Sync();
+    }
 
-        // 战斗/回合生命周期钩子：真实开始时间用于迟到判断。
+    internal static void SetProbe(bool active)
+    {
+        _probe = active;
+        Sync();
+    }
+
+    private static void Sync()
+    {
         try
         {
-            var harmony = new Harmony("KakaRitual");
-            harmony.PatchAll(System.Reflection.Assembly.GetExecutingAssembly());
-            Log.Info("战斗/回合生命周期补丁已安装（KakaService）");
+            var manager = CombatManager.Instance;
+            var state = manager is { IsInProgress: true, IsOverOrEnding: false } ? manager.DebugOnlyGetState() : null;
+            if (!ReferenceEquals(state, _trackedCombat))
+            {
+                _combatGen++;
+                _trackedCombat = state;
+                _firstTurnStartMs = -1;
+                _applying = _firedThisCombat = false;
+                _lastAppliedMs = -100000;
+            }
+            bool live = !_probe && KakaConfig.Enabled && state != null && !_firedThisCombat &&
+                (state.Players.Count == 1 || KakaConfig.AllowMultiplayer) &&
+                state.RoundNumber == 1 && state.CurrentSide == CombatSide.Player &&
+                (LocalContext.GetMe(state) ?? (state.Players.Count == 1 ? state.Players[0] : null))?.PlayerCombatState
+                    is { TurnNumber: 1, Phase: PlayerTurnPhase.Play };
+            if (!live) _firstTurnStartMs = -1;
+            else if (_firstTurnStartMs < 0) _firstTurnStartMs = System.Environment.TickCount64;
+            if (live != _listening)
+            {
+                if (live) VoiceApi.Utterance += OnUtterance;
+                else VoiceApi.Utterance -= OnUtterance;
+                _listening = live;
+                Log.Info($"实战语音订阅={live} 代际={_combatGen} 回合={state?.RoundNumber} 阵营={state?.CurrentSide}");
+            }
+            _syncFailed = false;
         }
         catch (Exception ex)
         {
-            Log.Warn("安装战斗生命周期补丁失败（将使用兜底状态同步）：" + ex.Message);
+            if (!_syncFailed) Log.Warn("同步检测窗口失败：" + ex);
+            _syncFailed = true;
         }
-
-        Log.Info($"已挂到语音前置 {VoiceApi.Version}；听到「咔咔」就给仪式（前置就绪={VoiceApi.Ready}）");
     }
 
     private static IEnumerable<string> Words()
@@ -73,90 +110,12 @@ internal static class KakaService
         yield return "咖";
     }
 
-    // ── 战斗生命周期钩子 ────────────────────────────────────
-
-    [HarmonyPatch(typeof(CombatManager), nameof(CombatManager.SetUpCombat))]
-    private static class CombatBeganPatch
-    {
-        private static void Prefix() => OnCombatBegan();
-    }
-
-    [HarmonyPatch(typeof(CombatManager), "StartTurn")]
-    private static class TurnStartedPatch
-    {
-        private static void Prefix(object? turnState) => OnTurnStarted(turnState);
-    }
-
-    private static void OnCombatBegan()
-    {
-        _combatGen++;
-        _trackedCombat = null;
-        _firstTurnStartMs = -1;
-        _firedThisCombat = false;
-        _applying = false;
-        Log.Info($"战斗开始（代际 {_combatGen}）：重置本场仪式状态");
-    }
-
-    private static void OnTurnStarted(object? turnState)
-    {
-        if (turnState == null) return;
-        try
-        {
-            // CombatTurnState 是 internal：用反射取 State，避免直接依赖它的可见性。
-            var prop = turnState.GetType().GetProperty("State",
-                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            var state = prop?.GetValue(turnState) as CombatState;
-            if (state == null) return;
-            if (!ReferenceEquals(state, _trackedCombat))
-            {
-                _trackedCombat = state;
-                _firstTurnStartMs = -1;
-                _firedThisCombat = false;
-                _applying = false;
-            }
-            if (state.RoundNumber == 1 && state.CurrentSide == CombatSide.Player && _firstTurnStartMs < 0)
-            {
-                _firstTurnStartMs = System.Environment.TickCount64;
-                Log.Info($"首回合开始（代际 {_combatGen}）：记录起始时刻 {_firstTurnStartMs}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("OnTurnStarted 反射失败：" + ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// 语音结果是否属于「本场首回合」：成句与半截都带语音结束时间（SpeakEndMs，由 VoiceCore 在
-    /// 说话结束/发句时打的时间戳）。若语音结束早于首回合开始，说明是跨回合/跨战斗迟到结果，作废。
-    /// </summary>
-    private static bool IsStaleForCurrentCombat(VoiceUtterance utterance, out string why)
-    {
-        why = "";
-        if (_trackedCombat == null) return false;
-        if (_firstTurnStartMs < 0) return false;
-        var speakEnd = utterance.SpeakEndMs;
-        if (speakEnd <= 0) return false;
-        if (speakEnd < _firstTurnStartMs - 200)
-        {
-            why = $"迟到结果作废：语音结束于 {speakEnd}，本场首回合开始于 {_firstTurnStartMs}（早 {(double)(_firstTurnStartMs - speakEnd) / 1000.0:0.0}s）";
-            return true;
-        }
-        return false;
-    }
 
     private static void OnUtterance(VoiceUtterance utterance)
     {
-        if (!KakaConfig.Enabled) return;
-
-        // 先同步战斗状态（第一次见到这场战斗时建立代际/首回合时间），再做迟到判断。
-        SyncCombatState();
-
-        if (IsStaleForCurrentCombat(utterance, out var staleWhy))
-        {
-            Log.Info(staleWhy);
-            return;
-        }
+        Sync();
+        if (_syncFailed || !_listening || _probe || _applying || !CanTriggerInCombat(out _)) return;
+        if (utterance.SpeakStartMs < _firstTurnStartMs || utterance.SpeakStartMs <= 0) return;
 
         if (!EvaluateVoice(utterance, out var eval))
         {
@@ -167,162 +126,54 @@ internal static class KakaService
             return;
         }
 
-        if (!CanTriggerInCombat(out var why))
-        {
-            Log.Info($"听到「{utterance.Text}」但本场不触发：{why}");
-            return;
-        }
-
-        // 并发保护：同一时刻只允许一个施加流程；进行中的再喊直接忽略。
-        if (_applying)
-        {
-            Log.Info($"听到「{utterance.Text}」但仪式正在施加中，忽略重复触发");
-            return;
-        }
         _applying = true;
-        _applyStartedMs = System.Environment.TickCount64;
-
-        // 以实际施加结果为准：先 await 真正把仪式加到角色身上，成功后再记成功次数与反馈。
-        _ = ApplyAndReportAsync(utterance, eval);
+        _ = ApplyAndReportAsync(utterance, eval, _trackedCombat!, _combatGen);
     }
 
-    private static async Task ApplyAndReportAsync(VoiceUtterance utterance, VoiceEval eval)
-    {
-        var ok = false;
-        string why = "";
-        try
-        {
-            var manager = CombatManager.Instance;
-            var state = manager?.DebugOnlyGetState();
-            if (manager == null || !manager.IsInProgress || state == null)
-            {
-                why = "战斗已结束";
-            }
-            else if (!ReferenceEquals(state, _trackedCombat))
-            {
-                why = "战斗已切换（代际不匹配）";
-            }
-            else if (state.RoundNumber != 1 || state.CurrentSide != CombatSide.Player)
-            {
-                why = $"已不在首回合（当前第 {state.RoundNumber} 回合）";
-            }
-            else
-            {
-                var player = LocalContext.GetMe(state) ?? (state.Players.Count == 1 ? state.Players[0] : null);
-                var creature = player?.Creature;
-                if (creature == null || !creature.IsAlive)
-                {
-                    why = "没有可加的角色";
-                }
-                else
-                {
-                    await PowerCmd.Apply<RitualPower>(new BlockingPlayerChoiceContext(), creature, eval.Amount, creature, null);
-                    var hasPower = creature.Powers.OfType<RitualPower>().Any();
-                    if (hasPower)
-                    {
-                        ok = true;
-                        var total = creature.Powers.OfType<RitualPower>().FirstOrDefault()?.Amount ?? 0;
-                        Log.Info($"仪式 +{eval.Amount} 已实际施加（角色当前仪式 {total}）");
-                    }
-                    else
-                    {
-                        why = "施加后未检测到仪式能力";
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            why = "施加异常：" + ex.Message;
-            Log.Error($"施加仪式失败：{ex}");
-        }
-        finally
-        {
-            _applying = false;
-        }
-
-        if (!ok)
-        {
-            // 失败：允许在有效首回合内重试（本场标记保持 false）。
-            Log.Warn($"咔咔！但仪式没加上：{why}（本场首回合仍可重试）");
-            return;
-        }
-
-        _firedThisCombat = true;
-        _lastAppliedMs = System.Environment.TickCount64;
-        _appliedCount++;
-        _totalRitual += eval.Amount;
-
-        // 到账反馈：玩家气泡 + 脚下法阵 + 大音量羽毛。
-        try
-        {
-            var state = CombatManager.Instance?.DebugOnlyGetState();
-            var player = state != null ? (LocalContext.GetMe(state) ?? (state.Players.Count == 1 ? state.Players[0] : null)) : null;
-            if (player?.Creature != null)
-                KakaFeedback.OnRitualApplied(player.Creature, eval.Unit, eval.Amount);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("仪式反馈失败（不影响已加层数）：" + ex.Message);
-        }
-
-        Log.Info($"咔咔！{(eval.IsPartial ? "半截" : "成句")}音量 {eval.Unit * 100:0}%（本句 {utterance.Seconds:0.00}s）" +
-                 (utterance.LagMs >= 0 ? $"，说完到成句 {utterance.LagMs:0}ms" : "") +
-                 $"，ka×{eval.Syllables} → 仪式 +{eval.Amount}（本场第 1 次，本局第 {_appliedCount} 次，累计 +{_totalRitual}）");
-    }
-
-    /// <summary>用真实战斗状态同步代际与首回合起始时间（作为生命周期钩子的兜底）。</summary>
-    private static void SyncCombatState()
+    private static async Task ApplyAndReportAsync(VoiceUtterance utterance, VoiceEval eval, CombatState state, int generation)
     {
         try
         {
+            var player = LocalContext.GetMe(state) ?? (state.Players.Count == 1 ? state.Players[0] : null);
+            if (player?.Creature is not { IsAlive: true } creature) return;
+            int before = creature.Powers.OfType<RitualPower>().Sum(p => p.Amount);
+            var applied = await PowerCmd.Apply<RitualPower>(new BlockingPlayerChoiceContext(), creature, eval.Amount, creature, null);
             var manager = CombatManager.Instance;
-            if (manager == null || !manager.IsInProgress)
+            if (generation != _combatGen || !ReferenceEquals(state, _trackedCombat) ||
+                manager is not { IsInProgress: true, IsOverOrEnding: false } || !ReferenceEquals(state, manager.DebugOnlyGetState()) ||
+                !ReferenceEquals(player.Creature, creature)) return;
+            int added = creature.Powers.OfType<RitualPower>().Sum(p => p.Amount) - before;
+            if (applied == null || added <= 0)
             {
-                if (_trackedCombat != null)
-                {
-                    _trackedCombat = null;
-                    _firstTurnStartMs = -1;
-                    _firedThisCombat = false;
-                }
+                Log.Warn("仪式没有实际增加，首回合内可重试");
                 return;
             }
-            var state = manager.DebugOnlyGetState();
-            if (state == null) return;
-            if (!ReferenceEquals(state, _trackedCombat))
-            {
-                _trackedCombat = state;
-                _firstTurnStartMs = -1;
-                _firedThisCombat = false;
-                _combatGen++;
-                Log.Info($"检测到新战斗状态（兜底代际 {_combatGen}）");
-            }
-            if (state.RoundNumber == 1 && state.CurrentSide == CombatSide.Player && _firstTurnStartMs < 0)
-            {
-                _firstTurnStartMs = System.Environment.TickCount64;
-                Log.Info($"首回合开始（兜底记录）：{_firstTurnStartMs}");
-            }
+            _firedThisCombat = true;
+            _lastAppliedMs = System.Environment.TickCount64;
+            _appliedCount++;
+            _totalRitual += added;
+            Sync();
+            Log.Info($"仪式实际 +{added}，请求 +{eval.Amount}，识别延迟 {utterance.LagMs}ms");
+            if (!_probe) KakaFeedback.OnRitualApplied(creature, eval.Unit, added);
         }
-        catch (Exception ex)
-        {
-            Log.Warn("同步战斗状态失败：" + ex.Message);
-        }
+        catch (Exception ex) { Log.Error("仪式处理异常：" + ex); }
+        finally { if (generation == _combatGen) _applying = false; }
     }
 
-    /// <summary>
-    /// 纯语音判定（不看战斗状态）：开关、ka 音节数、半截策略、冷却、音量门槛与层数。
-    /// 测试窗和实战都走这一份，保证「预计仪式层数」与实战一致。
-    /// </summary>
-    public static bool EvaluateVoice(VoiceUtterance utterance, out VoiceEval eval)
+    public static bool EvaluateVoiceOnly(VoiceUtterance utterance, out VoiceEval eval) => Evaluate(utterance, out eval, true);
+    public static bool EvaluateVoice(VoiceUtterance utterance, out VoiceEval eval) => Evaluate(utterance, out eval, false);
+    private static bool Evaluate(VoiceUtterance utterance, out VoiceEval eval, bool preview)
     {
         eval = new VoiceEval(false, 0, 0, 0, "", !utterance.IsFinal);
-        if (!KakaConfig.Enabled)
+        if (!preview && !KakaConfig.Enabled)
         {
             eval = eval with { Reason = "已关闭" };
             return false;
         }
 
-        var count = Phrases.CountSyllable(utterance.Text, "ka");
+        // 明确登记的三种字形不依赖多音字表的首选读音；其余同音字仍用原词典。
+        var heard = (utterance.Text ?? "").Replace("咔", "ka").Replace("卡", "ka").Replace("咖", "ka");
+        var count = Phrases.CountSyllable(heard, "ka");
         if (count < KakaConfig.MinSyllables)
         {
             eval = eval with { Syllables = count, Reason = $"ka 音节不足（{count}<{KakaConfig.MinSyllables}）" };
@@ -343,7 +194,7 @@ internal static class KakaService
 
         var now = (double)System.Environment.TickCount64;
         var since = now - _lastAppliedMs;
-        if (since < KakaConfig.CooldownMs)
+        if (!preview && since < KakaConfig.CooldownMs)
         {
             eval = eval with { Syllables = count, Reason = $"冷却中（还差 {KakaConfig.CooldownMs - since:0}ms）" };
             return false;
@@ -366,21 +217,6 @@ internal static class KakaService
         return true;
     }
 
-    /// <summary>测试窗专用：与实战相同的纯语音判定，但不碰实战冷却/触发状态，也不施加效果。</summary>
-    public static bool EvaluateVoiceOnly(VoiceUtterance utterance, out VoiceEval eval)
-    {
-        var saved = _lastAppliedMs;
-        _lastAppliedMs = -100000; // 测试窗不计入实战冷却，也不被实战冷却挡住
-        try
-        {
-            return EvaluateVoice(utterance, out eval);
-        }
-        finally
-        {
-            _lastAppliedMs = saved;
-        }
-    }
-
     /// <summary>战斗门槛：必须在战斗中、玩家第一回合可出牌阶段、本场尚未成功触发。</summary>
     public static bool CanTriggerInCombat(out string reason)
     {
@@ -400,14 +236,10 @@ internal static class KakaService
             return false;
         }
 
-        if (!ReferenceEquals(state, _trackedCombat))
-        {
-            _trackedCombat = state;
-            _firedThisCombat = false;
-            _firstTurnStartMs = -1;
-            _combatGen++;
-        }
-
+        if (_probe) { reason = "测试中，不施加仪式"; return false; }
+        if (!KakaConfig.Enabled || manager.IsOverOrEnding || !ReferenceEquals(state, _trackedCombat))
+        { reason = "实战监听未开启"; return false; }
+        if (state.Players.Count > 1 && !KakaConfig.AllowMultiplayer) { reason = "多人局未开启"; return false; }
         if (_firedThisCombat)
         {
             reason = "本场已触发过";
@@ -453,7 +285,6 @@ internal static class KakaService
             return false;
         }
 
-        if (_firstTurnStartMs < 0) _firstTurnStartMs = System.Environment.TickCount64;
         return true;
     }
 

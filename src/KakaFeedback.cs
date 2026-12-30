@@ -78,7 +78,16 @@ internal static class KakaFeedback
     private static void UpdateRing()
     {
         var nowMs = Time.GetTicksMsec();
-        var audible = VoiceApi.Ready && VoiceApi.Listening;
+        // The shared microphone can remain active for other mods. Do not react to it
+        // outside this mod's own first-turn listening window.
+        var audible = KakaService.IsCombatListening && VoiceApi.Ready && VoiceApi.Listening;
+        if (!audible)
+        {
+            _lastNoiseMs = 0;
+            _activity = _shownVolume = _labelAlpha = 0f;
+            TeardownRing();
+            return;
+        }
 
         float unit = 0f;
         if (audible && KakaConfig.Enabled)
